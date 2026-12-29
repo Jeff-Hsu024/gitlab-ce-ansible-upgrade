@@ -1,28 +1,36 @@
 ---
-# 整合執行流程：C.1 升版 -> C.2 System Check -> C.3 Function Check
-# 範例：
-#   ansible-playbook playbooks/site.yml -e gitlab_version=19.6.4-ce.0
+# ==============================================================================
+# Playbook: site.yml (完整升版與驗收整合入口)
+# ------------------------------------------------------------------------------
+# 用途：依序串接三個階段：
+#   1. Upgrade        (playbooks/upgrade.yml)
+#   2. System Check   (playbooks/system_check.yml)
+#   3. Function Check (playbooks/function_check.yml)
+#
+# 常用指令：
+#   # 執行完整升版 + 系統檢查 + 功能檢查
+#   ansible-playbook playbooks/site.yml -e gitlab_version=19.7.0-ce.0
+#
+#   # 透過 tags 僅執行特定階段
 #   ansible-playbook playbooks/site.yml --tags system_check
 #   ansible-playbook playbooks/site.yml --tags function_check
+# ==============================================================================
 
-- name: "C.1 Upgrade GitLab CE"
+- name: "Stage 1 - Upgrade GitLab CE"
   ansible.builtin.import_playbook: upgrade.yml
   tags:
     - upgrade
-    - c1
 
-- name: "C.2 System Check"
+- name: "Stage 2 - System Check"
   ansible.builtin.import_playbook: system_check.yml
   vars:
     check_phase: "post_upgrade"
   tags:
     - system_check
-    - c2
 
-- name: "C.3 Function Check"
+- name: "Stage 3 - Function Check"
   ansible.builtin.import_playbook: function_check.yml
   vars:
     check_phase: "post_upgrade"
   tags:
     - function_check
-    - c3

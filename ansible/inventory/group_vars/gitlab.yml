@@ -1,11 +1,18 @@
-# GitLab CE Docker Compose 設定
+# ==============================================================================
+# GitLab CE Ansible 群組變數設定
+# ------------------------------------------------------------------------------
+# 適用對象：inventory/hosts.yml 中 [gitlab] 群組下的所有主機
+# ==============================================================================
+
+# --- Docker Compose 與容器設定 ---
 gitlab_compose_dir: /home/antigravity/gitlab-ce
 gitlab_compose_file: /home/antigravity/gitlab-ce/docker-compose.yml
 gitlab_container_name: gitlab-ce
 gitlab_image_repo: gitlab/gitlab-ce
 gitlab_external_url: http://localhost:8080
 
-# A. 一次性測試帳號與專案設定（非 admin 使用者）
+# --- 功能測試用非管理員帳號與專案設定 ---
+# 注意：下方密碼僅供本機實驗室環境測試使用，正式環境請改用 Ansible Vault 管理
 gitlab_test_user: chieh
 gitlab_test_user_name: "Chieh Test User"
 gitlab_test_user_email: "chieh@example.local"
@@ -15,12 +22,14 @@ gitlab_test_token_file: /home/antigravity/gitlab-ce/ansible/.chieh_token
 gitlab_test_project_name: "upgrade-test-project"
 gitlab_test_data_file: "test-data.txt"
 
-# C.1 升版等待與逾時設定
-gitlab_wait_retries: 60
-gitlab_wait_delay_sec: 10
-gitlab_bgm_wait_retries: 30
-gitlab_bgm_wait_delay_sec: 10
+# --- 升版等待與背景遷移逾時參數 ---
+gitlab_wait_retries: 60            # 啟動後 curl 檢查最多重試次數
+gitlab_wait_delay_sec: 10          # 每次重試間隔秒數（60 * 10s = 最長等 10 分鐘）
+gitlab_bgm_wait_retries: 30        # 背景遷移查詢最多重試次數
+gitlab_bgm_wait_delay_sec: 10      # 每次查詢間隔秒數
+# false: 僅要求 0 failed（允許 Sidekiq 在背景持續消化 active 遷移）
+# true : 嚴格模式，會等待所有 active/finalizing 背景遷移歸零（跨 Required Stop 時建議開啟）
 gitlab_require_bgm_finished: false
 
-# 檢查報告輸出目錄
+# --- 驗收報告輸出目錄 ---
 gitlab_reports_dir: /home/antigravity/gitlab-ce/ansible/reports
