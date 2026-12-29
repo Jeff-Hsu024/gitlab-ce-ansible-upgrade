@@ -1,0 +1,31 @@
+---
+# 以測試帳號 PAT 呼叫 GitLab Commits API 與 Repository Files Raw API 驗證資料確實寫入
+
+- name: "Verify pushed commit exists via GitLab Commits API"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/projects/{{ project_path_encoded }}/repository/commits/{{ pushed_sha }}"
+    method: GET
+    headers:
+      PRIVATE-TOKEN: "{{ test_user_token }}"
+    status_code: 200
+  register: api_commit_check
+  no_log: true
+
+- name: "Fetch raw '{{ gitlab_test_data_file }}' via GitLab Repository Files API"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/projects/{{ project_path_encoded }}/repository/files/{{ gitlab_test_data_file | urlencode }}/raw?ref=main"
+    method: GET
+    headers:
+      PRIVATE-TOKEN: "{{ test_user_token }}"
+    return_content: true
+    status_code: 200
+  register: api_file_raw_check
+  no_log: true
+
+- name: "Assert edited data and commit SHA are present in GitLab"
+  ansible.builtin.assert:
+    that:
+      - api_commit_check.json.id == pushed_sha
+      - edit_marker in api_file_raw_check.content
+    fail_msg: "API verification failed! Expected commit {{ pushed_sha }} and marker '{{ edit_marker }}'."
+    success_msg: "API verified: commit {{ pushed_sha[:12] }} and edited line '{{ edit_marker }}' exist in GitLab!"

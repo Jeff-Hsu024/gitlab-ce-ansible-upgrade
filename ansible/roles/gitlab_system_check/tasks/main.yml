@@ -1,0 +1,25 @@
+---
+# ==============================================================================
+# Role: gitlab_system_check (系統層級健康與遷移檢查)
+# ------------------------------------------------------------------------------
+# 依序執行：容器健康檢查 -> Omnibus 服務檢查 -> DB 與背景遷移檢查 -> 輸出報告
+# 備註：tasks/services.yml 與 tasks/migrations.yml 同時供 gitlab_upgrade Role 重用
+# ==============================================================================
+
+- name: "Ensure reports directory exists"
+  ansible.builtin.file:
+    path: "{{ gitlab_reports_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: "Step 1 - Check Docker container health"
+  ansible.builtin.include_tasks: container.yml
+
+- name: "Step 2 - Check GitLab Omnibus services and version"
+  ansible.builtin.include_tasks: services.yml
+
+- name: "Step 3 - Check DB migrations and Batched Background Migrations"
+  ansible.builtin.include_tasks: migrations.yml
+
+- name: "Step 4 - Write System Check report and summary"
+  ansible.builtin.include_tasks: report.yml

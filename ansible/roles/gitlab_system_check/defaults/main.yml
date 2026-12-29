@@ -1,0 +1,17 @@
+---
+# gitlab_system_check Role 預設變數
+gitlab_container_name: gitlab-ce
+gitlab_reports_dir: /home/antigravity/gitlab-ce/ansible/reports
+check_phase: "manual"
+
+# 重試參數（System Check 預設單次檢查；被 gitlab_upgrade 重用時可覆寫為多次輪詢）
+gitlab_service_check_retries: 1
+gitlab_service_check_delay_sec: 10
+gitlab_migration_check_retries: 1
+gitlab_migration_check_delay_sec: 10
+gitlab_bgm_wait_retries: 1
+gitlab_bgm_wait_delay_sec: 10
+
+# false: 僅要求 0 failed（允許 Sidekiq 在背景消化 active 遷移）
+# true : 嚴格模式，要求 active 與 finalizing 皆為 0
+gitlab_require_bgm_finished: false

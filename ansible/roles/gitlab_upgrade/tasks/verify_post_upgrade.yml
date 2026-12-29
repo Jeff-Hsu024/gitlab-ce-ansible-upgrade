@@ -1,0 +1,30 @@
+---
+# 重用 gitlab_system_check Role 的 services.yml 與 migrations.yml（搭配多次輪詢重試），
+# 消除重複檢查邏輯並輸出升版結果摘要。
+
+- name: "Reuse gitlab_system_check to wait for all Omnibus services"
+  ansible.builtin.include_role:
+    name: gitlab_system_check
+    tasks_from: services.yml
+  vars:
+    gitlab_service_check_retries: "{{ gitlab_upgrade_service_retries }}"
+    gitlab_service_check_delay_sec: 10
+
+- name: "Reuse gitlab_system_check to wait for DB and Batched Background Migrations"
+  ansible.builtin.include_role:
+    name: gitlab_system_check
+    tasks_from: migrations.yml
+  vars:
+    gitlab_migration_check_retries: "{{ gitlab_upgrade_migration_retries }}"
+    gitlab_migration_check_delay_sec: 10
+    gitlab_bgm_wait_retries: "{{ gitlab_upgrade_bgm_retries }}"
+
+- name: "Print Upgrade summary"
+  ansible.builtin.debug:
+    msg:
+      - "=== GitLab CE Upgrade PASSED ==="
+      - "Running Version : {{ gitlab_version_manifest.stdout | trim }}"
+      - "Compose Image   : {{ compose_image_grep.stdout | trim }}"
+      - "HTTP Check      : {{ curl_after_up.stdout | trim }}"
+      - "Omnibus Status  : {{ gitlab_ctl_status.stdout_lines | length }} running, 0 down"
+      - "BGM Status      : {{ bgm_status }}"

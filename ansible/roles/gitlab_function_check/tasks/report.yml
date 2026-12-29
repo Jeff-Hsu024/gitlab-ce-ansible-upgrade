@@ -1,0 +1,32 @@
+---
+# 輸出 Function Check Markdown 報告與終端摘要
+
+- name: "Write Function Check report"
+  ansible.builtin.copy:
+    dest: "{{ gitlab_reports_dir }}/function_check_{{ check_phase }}_{{ ansible_date_time.iso8601_basic_short }}.md"
+    mode: "0644"
+    content: |
+      # GitLab CE Function Check Report ({{ check_phase }})
+
+      - **Timestamp**: {{ ansible_date_time.iso8601 }}
+      - **GitLab Version (API)**: `{{ gitlab_api_version.json.version }}`
+      - **User**: `{{ gitlab_test_user }}`
+      - **Project**: `{{ project_path }}`
+      - **Edited File**: `{{ gitlab_test_data_file }}`
+      - **Pushed Commit SHA**: `{{ pushed_sha }}`
+      - **API Commit Verification**: `PASS` (`author_name={{ api_commit_check.json.author_name }}`)
+      - **API File Content Verification**: `PASS` (marker `{{ edit_marker }}` matched)
+
+      ## Current `{{ gitlab_test_data_file }}` in GitLab (`main`)
+      ```text
+      {{ api_file_raw_check.content | trim }}
+      ```
+
+- name: "Print Function Check summary"
+  ansible.builtin.debug:
+    msg:
+      - "=== Function Check PASSED ({{ check_phase }}) ==="
+      - "Version  : {{ gitlab_api_version.json.version }}"
+      - "User     : {{ gitlab_test_user }} | Project: {{ project_path }}"
+      - "Git Push : {{ pushed_sha[:12] }} -> {{ gitlab_test_data_file }}"
+      - "API Check: Commit & edited content verified via GitLab API"

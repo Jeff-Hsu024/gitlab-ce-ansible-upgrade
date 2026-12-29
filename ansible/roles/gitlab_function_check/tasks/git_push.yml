@@ -1,0 +1,35 @@
+---
+# 以非管理員帳號執行 git clone / edit / commit / push，並在 always 確保清理暫存目錄
+
+- name: "Run Git clone, edit, commit, and push as '{{ gitlab_test_user }}'"
+  block:
+    - name: "Execute git clone/edit/commit/push on {{ project_path }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rm -rf "{{ func_workdir }}"
+        mkdir -p "{{ func_workdir }}"
+        AUTH_URL="$(echo '{{ gitlab_external_url }}' | sed "s#://#://{{ gitlab_test_user }}:{{ test_user_token }}@#")/{{ project_path }}.git"
+        git clone "$AUTH_URL" "{{ func_workdir }}/repo"
+        cd "{{ func_workdir }}/repo"
+        git config user.name "{{ gitlab_test_user_name }}"
+        git config user.email "{{ gitlab_test_user_email }}"
+        echo "{{ edit_marker }}|version={{ gitlab_api_version.json.version }}" >> "{{ gitlab_test_data_file }}"
+        git add "{{ gitlab_test_data_file }}"
+        git commit -m "test: function check edit ({{ check_phase }} @ {{ gitlab_api_version.json.version }})"
+        git push origin main
+        git rev-parse HEAD
+      args:
+        executable: /bin/bash
+      register: git_push_result
+      changed_when: true
+      no_log: true
+
+    - name: "Record pushed commit SHA"
+      ansible.builtin.set_fact:
+        pushed_sha: "{{ git_push_result.stdout_lines | last | trim }}"
+
+  always:
+    - name: "Cleanup local temporary git clone directory"
+      ansible.builtin.file:
+        path: "{{ func_workdir }}"
+        state: absent

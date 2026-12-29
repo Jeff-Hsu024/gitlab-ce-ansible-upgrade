@@ -1,0 +1,35 @@
+---
+# 輸出 System Check Markdown 報告與終端摘要
+
+- name: "Write System Check report"
+  ansible.builtin.copy:
+    dest: "{{ gitlab_reports_dir }}/system_check_{{ check_phase }}_{{ ansible_date_time.iso8601_basic_short }}.md"
+    mode: "0644"
+    content: |
+      # GitLab CE System Check Report ({{ check_phase }})
+
+      - **Timestamp**: {{ ansible_date_time.iso8601 }}
+      - **Version**: `{{ gitlab_version_manifest.stdout | trim }}`
+      - **Container**: `{{ gitlab_container_name }}` (`{{ container_info.status }}` / `{{ container_info.health }}`, image=`{{ container_info.image }}`)
+      - **Omnibus Services**: `{{ gitlab_ctl_status.stdout_lines | length }} running, 0 down`
+      - **DB Migrations (`down`)**: `{{ down_migrations_count }}`
+      - **Batched Background Migrations**: `{{ bgm_status | to_json }}`
+
+      ## Container Status (`docker ps`)
+      ```text
+      {{ docker_ps_out.stdout }}
+      ```
+
+      ## GitLab Services (`gitlab-ctl status`)
+      ```text
+      {{ gitlab_ctl_status.stdout }}
+      ```
+
+- name: "Print System Check summary"
+  ansible.builtin.debug:
+    msg:
+      - "=== System Check PASSED ({{ check_phase }}) ==="
+      - "Container : {{ container_info.image }} ({{ container_info.status }} / {{ container_info.health }})"
+      - "Version   : {{ gitlab_version_manifest.stdout | trim }}"
+      - "Services  : {{ gitlab_ctl_status.stdout_lines | length }} running, 0 down"
+      - "Migrations: {{ down_migrations_count }} down | BGM={{ bgm_status }}"

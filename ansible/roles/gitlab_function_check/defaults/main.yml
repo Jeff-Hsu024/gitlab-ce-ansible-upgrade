@@ -1,0 +1,12 @@
+---
+# gitlab_function_check Role 預設變數
+gitlab_external_url: http://localhost:8080
+gitlab_reports_dir: /home/antigravity/gitlab-ce/ansible/reports
+check_phase: "manual"
+
+gitlab_test_user: chieh
+gitlab_test_user_name: "Chieh Test User"
+gitlab_test_user_email: "chieh@example.local"
+gitlab_test_token_file: /home/antigravity/gitlab-ce/ansible/.chieh_token
+gitlab_test_project_name: "upgrade-test-project"
+gitlab_test_data_file: "test-data.txt"

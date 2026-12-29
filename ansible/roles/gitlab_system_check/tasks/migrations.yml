@@ -1,0 +1,58 @@
+---
+# 檢查資料庫結構遷移（db:migrate:status 0 down）與 Batched Background Migrations（0 failed）
+# 可被 gitlab_upgrade Role 透過 include_role(tasks_from: migrations.yml) 重用
+
+- name: "Check DB migration status with 'docker exec ... gitlab-rake db:migrate:status'"
+  ansible.builtin.command: >
+    docker exec {{ gitlab_container_name }} gitlab-rake db:migrate:status
+  register: db_migrate_status
+  until: db_migrate_status.stdout_lines | select('match', '^\\s*down\\s+') | list | length == 0
+  retries: "{{ gitlab_migration_check_retries | default(1) }}"
+  delay: "{{ gitlab_migration_check_delay_sec | default(10) }}"
+  changed_when: false
+
+- name: "Count pending (down) DB migrations"
+  ansible.builtin.set_fact:
+    down_migrations_count: "{{ db_migrate_status.stdout_lines | select('match', '^\\s*down\\s+') | list | length | int }}"
+
+- name: "Assert 0 pending DB migrations"
+  ansible.builtin.assert:
+    that:
+      - (down_migrations_count | int) == 0
+    fail_msg: "Found {{ down_migrations_count }} pending (down) DB migrations!"
+    success_msg: "DB migrations OK: 0 down"
+
+# 使用 gitlab-psql 直接統計 batched_background_migrations（毫秒級完成，避免與 Sidekiq 搶資源）
+# 狀態碼定義：0=paused, 1=active, 3=finished, 4=failed, 5=finalizing, 6=finalized
+- name: "Check Batched Background Migrations via 'docker exec ... gitlab-psql'"
+  ansible.builtin.command: >
+    docker exec {{ gitlab_container_name }} gitlab-psql -d gitlabhq_production -tAc
+    "SELECT json_build_object(
+      'total', count(*),
+      'paused', count(*) FILTER (WHERE status = 0),
+      'active', count(*) FILTER (WHERE status = 1),
+      'finished', count(*) FILTER (WHERE status IN (3, 6)),
+      'failed', count(*) FILTER (WHERE status = 4),
+      'finalizing', count(*) FILTER (WHERE status = 5)
+    ) FROM batched_background_migrations;"
+  register: bgm_status_raw
+  until: >-
+    ((bgm_status_raw.stdout | trim | from_json).failed | int) == 0 and
+    (not (gitlab_require_bgm_finished | default(false) | bool) or
+      (((bgm_status_raw.stdout | trim | from_json).active | int) == 0 and
+       ((bgm_status_raw.stdout | trim | from_json).finalizing | int) == 0))
+  retries: "{{ gitlab_bgm_wait_retries | default(1) }}"
+  delay: "{{ gitlab_bgm_wait_delay_sec | default(10) }}"
+  changed_when: false
+
+- name: "Parse Batched Background Migrations JSON"
+  ansible.builtin.set_fact:
+    bgm_status: "{{ bgm_status_raw.stdout | trim | from_json }}"
+
+- name: "Assert Batched Background Migrations have 0 failed (and 0 active when strict)"
+  ansible.builtin.assert:
+    that:
+      - (bgm_status.failed | int) == 0
+      - (not (gitlab_require_bgm_finished | default(false) | bool)) or ((bgm_status.active | int) == 0 and (bgm_status.finalizing | int) == 0)
+    fail_msg: "Batched background migrations not clean: {{ bgm_status }}"
+    success_msg: "Batched background migrations OK: {{ bgm_status }}"

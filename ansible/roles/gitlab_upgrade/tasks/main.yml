@@ -1,0 +1,15 @@
+---
+# ==============================================================================
+# Role: gitlab_upgrade (Docker Compose 升版流程)
+# ------------------------------------------------------------------------------
+# 依序執行：前置檢查與預拉 -> down+curl / 僅改 image / up+curl -> 重用系統檢查驗證服務與遷移
+# ==============================================================================
+
+- name: "Step 1 - Preflight parameter validation and image availability check"
+  ansible.builtin.include_tasks: preflight.yml
+
+- name: "Step 2 - Stop GitLab, update image version in docker-compose.yml, and restart"
+  ansible.builtin.include_tasks: compose_switch.yml
+
+- name: "Step 3 - Verify Omnibus services and database/background migrations"
+  ansible.builtin.include_tasks: verify_post_upgrade.yml

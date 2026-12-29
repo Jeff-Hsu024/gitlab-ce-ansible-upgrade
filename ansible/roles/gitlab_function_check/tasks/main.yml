@@ -1,0 +1,24 @@
+---
+# ==============================================================================
+# Role: gitlab_function_check (端到端非管理員功能驗證)
+# ------------------------------------------------------------------------------
+# 依序執行：載入測試 Token -> Git clone/edit/commit/push -> API 雙重驗證 -> 輸出報告
+# ==============================================================================
+
+- name: "Ensure reports directory exists"
+  ansible.builtin.file:
+    path: "{{ gitlab_reports_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: "Step 1 - Load non-admin user PAT and query GitLab version"
+  ansible.builtin.include_tasks: load_token.yml
+
+- name: "Step 2 - Execute Git clone, edit, commit, and push"
+  ansible.builtin.include_tasks: git_push.yml
+
+- name: "Step 3 - Verify pushed commit and file content via GitLab API"
+  ansible.builtin.include_tasks: api_verify.yml
+
+- name: "Step 4 - Write Function Check report and summary"
+  ansible.builtin.include_tasks: report.yml

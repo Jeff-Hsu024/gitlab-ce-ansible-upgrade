@@ -1,0 +1,29 @@
+---
+# 檢查 Docker 容器狀態（running）與健康檢查（healthy）
+
+- name: "Check container listing with 'docker ps'"
+  ansible.builtin.command: >
+    docker ps --filter "name=^{{ gitlab_container_name }}$"
+    --format "table {{ '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' }}"
+  register: docker_ps_out
+  changed_when: false
+
+- name: "Inspect container status and health with 'docker inspect'"
+  ansible.builtin.command: >
+    docker inspect --format
+    '{"status":"{{ "{{.State.Status}}" }}","health":"{{ "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" }}","image":"{{ "{{.Config.Image}}" }}","started_at":"{{ "{{.State.StartedAt}}" }}"}'
+    {{ gitlab_container_name }}
+  register: container_inspect_raw
+  changed_when: false
+
+- name: "Parse container info JSON"
+  ansible.builtin.set_fact:
+    container_info: "{{ container_inspect_raw.stdout | from_json }}"
+
+- name: "Assert container is running and healthy"
+  ansible.builtin.assert:
+    that:
+      - container_info.status == "running"
+      - container_info.health == "healthy"
+    fail_msg: "Container {{ gitlab_container_name }} unhealthy: {{ container_info }}"
+    success_msg: "Container OK: {{ container_info.image }} ({{ container_info.status }} / {{ container_info.health }})"

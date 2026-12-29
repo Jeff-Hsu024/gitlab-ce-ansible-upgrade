@@ -1,16 +1,12 @@
-# GitLab CE Ansible 操作手冊
+# GitLab CE Ansible 操作手冊（Roles 模組化版本）
 
-本目錄包含以 Ansible 自動化執行 GitLab CE（Docker Compose 部署）**前置初始化**、**升版**、**系統檢查**與**功能檢查**的所有設定與 Playbook。
+本目錄將 GitLab CE 的自動化流程拆分為 4 個職責單一的 Ansible Role，並由 `playbooks/` 作為薄入口統一呼叫（與 `main` 分支指令 100% 相容）。
 
-## 檔案結構
-- `ansible.cfg`：Ansible 設定檔（預設載入 `inventory/hosts.yml`）
-- `inventory/hosts.yml`：主機清單（預設操作本機，內含遠端 SSH 主機範例註解）
-- `inventory/group_vars/gitlab.yml`：測試帳號 `chieh`、專案 `upgrade-test-project`、Token 路徑與等待逾時參數
-- `playbooks/setup_once.yml`：一次性前置作業（建立非管理員帳號 `chieh`、建立 PAT 並存至 `.chieh_token`、建立專案、初始 `git clone/add/commit/push`）
-- `playbooks/upgrade.yml`：升版流程（預檢映像 → `docker compose down` + `curl` check → 僅修改 `docker-compose.yml` 的 `image` version → `docker compose up -d` + `curl` check → `gitlab-ctl status` 與資料庫/背景遷移確認）
-- `playbooks/system_check.yml`：系統檢查（`docker ps`/`inspect` → `docker exec gitlab-ctl status` → `docker exec` 資料庫與背景遷移狀態檢查，並輸出報告至 `reports/`）
-- `playbooks/function_check.yml`：功能檢查（以 `chieh` 執行 `git clone/edit/commit/push` → 以 `chieh` PAT 呼叫 GitLab Commits & Repository Files API 驗證，並輸出報告至 `reports/`）
-- `playbooks/site.yml`：整合入口（依序執行 `Upgrade → System Check → Function Check`）
+## Roles 結構說明
+- `roles/gitlab_setup`：一次性前置作業（`user.yml`、`token.yml`、`project_init.yml`）
+- `roles/gitlab_upgrade`：Docker Compose 升版流程（`preflight.yml`、`compose_switch.yml`、`verify_post_upgrade.yml`，其中升版後驗證直接 `include_role` 重用 `gitlab_system_check`）
+- `roles/gitlab_system_check`：系統層級檢查（`container.yml`、`services.yml`、`migrations.yml`、`report.yml`）
+- `roles/gitlab_function_check`：端到端功能檢查（`load_token.yml`、`git_push.yml`、`api_verify.yml`、`report.yml`）
 
 ## 常用指令（於 `ansible/` 目錄執行）
 

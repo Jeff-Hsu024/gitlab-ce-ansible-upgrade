@@ -1,0 +1,77 @@
+---
+# 建立或重用測試帳號的 Personal Access Token (PAT)，保存為 0600 權限檔案供後續 Function Check 使用
+
+- name: "Check if local token file already exists"
+  ansible.builtin.stat:
+    path: "{{ gitlab_test_token_file }}"
+  register: token_file_stat
+
+- name: "Read existing token file if present"
+  ansible.builtin.slurp:
+    src: "{{ gitlab_test_token_file }}"
+  register: existing_token_slurp
+  when: token_file_stat.stat.exists
+  no_log: true
+
+- name: "Validate existing token against GitLab API (/api/v4/user)"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/user"
+    method: GET
+    headers:
+      PRIVATE-TOKEN: "{{ existing_token_slurp.content | b64decode | trim }}"
+    status_code: [200, 401]
+  register: existing_token_check
+  when: token_file_stat.stat.exists
+  no_log: true
+
+- name: "Create Personal Access Token for '{{ gitlab_test_user }}' when missing or invalid"
+  ansible.builtin.command: >
+    docker exec {{ gitlab_container_name }} gitlab-rails runner
+    'u = User.find_by_username!("{{ gitlab_test_user }}");
+     u.personal_access_tokens.where(name: "{{ gitlab_test_token_name }}").find_each(&:revoke!);
+     t = u.personal_access_tokens.create!(
+       name: "{{ gitlab_test_token_name }}",
+       scopes: [:api, :read_repository, :write_repository],
+       expires_at: 30.days.from_now.to_date
+     );
+     puts "PAT_TOKEN=#{t.token}"'
+  register: new_pat_cmd
+  when: not token_file_stat.stat.exists or (existing_token_check.status | default(401)) != 200
+  changed_when: true
+  no_log: true
+
+- name: "Save '{{ gitlab_test_user }}' token locally with 0600 permissions"
+  ansible.builtin.copy:
+    content: "{{ (new_pat_cmd.stdout_lines | select('match', '^PAT_TOKEN=') | first | regex_replace('^PAT_TOKEN=', '')) }}\n"
+    dest: "{{ gitlab_test_token_file }}"
+    mode: "0600"
+  when: new_pat_cmd is changed
+  no_log: true
+
+- name: "Load active '{{ gitlab_test_user }}' token into fact"
+  ansible.builtin.slurp:
+    src: "{{ gitlab_test_token_file }}"
+  register: active_token_slurp
+  no_log: true
+
+- name: "Set active token fact"
+  ansible.builtin.set_fact:
+    test_user_token: "{{ active_token_slurp.content | b64decode | trim }}"
+  no_log: true
+
+- name: "Verify token ownership via /api/v4/user"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/user"
+    method: GET
+    headers:
+      PRIVATE-TOKEN: "{{ test_user_token }}"
+    status_code: 200
+  register: token_verify_api
+  no_log: true
+
+- name: "Assert token belongs to '{{ gitlab_test_user }}'"
+  ansible.builtin.assert:
+    that:
+      - token_verify_api.json.username == gitlab_test_user
+    fail_msg: "Token user mismatch!"
+    success_msg: "Token verified for user '{{ token_verify_api.json.username }}' (saved at {{ gitlab_test_token_file }})"

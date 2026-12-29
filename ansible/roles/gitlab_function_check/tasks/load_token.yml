@@ -1,0 +1,38 @@
+---
+# 讀取 setup_once 建立的測試使用者 PAT 並組裝本輪驗證標記
+
+- name: "Check that '{{ gitlab_test_user }}' token file exists"
+  ansible.builtin.stat:
+    path: "{{ gitlab_test_token_file }}"
+  register: test_token_stat
+
+- name: "Assert token file exists (run setup_once.yml first if missing)"
+  ansible.builtin.assert:
+    that:
+      - test_token_stat.stat.exists
+    fail_msg: "Token file {{ gitlab_test_token_file }} not found. Please run 'ansible-playbook playbooks/setup_once.yml' first."
+
+- name: "Load '{{ gitlab_test_user }}' user token"
+  ansible.builtin.slurp:
+    src: "{{ gitlab_test_token_file }}"
+  register: test_token_slurp
+  no_log: true
+
+- name: "Prepare function check metadata and unique edit marker"
+  ansible.builtin.set_fact:
+    test_user_token: "{{ test_token_slurp.content | b64decode | trim }}"
+    project_path: "{{ gitlab_test_user }}/{{ gitlab_test_project_name }}"
+    project_path_encoded: "{{ (gitlab_test_user ~ '/' ~ gitlab_test_project_name) | urlencode | replace('/', '%2F') }}"
+    edit_marker: "FUNC_CHECK|phase={{ check_phase }}|user={{ gitlab_test_user }}|ts={{ ansible_date_time.iso8601_basic_short }}"
+    func_workdir: "/tmp/gitlab-func-check-{{ ansible_date_time.epoch }}"
+  no_log: true
+
+- name: "Query running GitLab version via API using '{{ gitlab_test_user }}' token"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/version"
+    method: GET
+    headers:
+      PRIVATE-TOKEN: "{{ test_user_token }}"
+    status_code: 200
+  register: gitlab_api_version
+  no_log: true

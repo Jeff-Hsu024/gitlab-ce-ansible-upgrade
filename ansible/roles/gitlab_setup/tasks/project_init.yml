@@ -1,0 +1,60 @@
+---
+# 使用測試帳號建立專案並透過 Git HTTP 推送初始測試資料檔
+
+- name: "Check if project '{{ gitlab_test_user }}/{{ gitlab_test_project_name }}' already exists"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/projects/{{ (gitlab_test_user ~ '/' ~ gitlab_test_project_name) | urlencode | replace('/', '%2F') }}"
+    method: GET
+    headers:
+      PRIVATE-TOKEN: "{{ test_user_token }}"
+    status_code: [200, 404]
+  register: project_lookup
+  no_log: true
+
+- name: "Create project '{{ gitlab_test_project_name }}' as user '{{ gitlab_test_user }}'"
+  ansible.builtin.uri:
+    url: "{{ gitlab_external_url }}/api/v4/projects"
+    method: POST
+    headers:
+      PRIVATE-TOKEN: "{{ test_user_token }}"
+    body_format: json
+    body:
+      name: "{{ gitlab_test_project_name }}"
+      visibility: "private"
+      initialize_with_readme: true
+      default_branch: "main"
+    status_code: 201
+  register: project_create
+  when: project_lookup.status == 404
+  no_log: true
+
+- name: "Set project metadata facts"
+  ansible.builtin.set_fact:
+    project_id: "{{ project_lookup.json.id if project_lookup.status == 200 else project_create.json.id }}"
+    project_path: "{{ project_lookup.json.path_with_namespace if project_lookup.status == 200 else project_create.json.path_with_namespace }}"
+
+- name: "Clone project as '{{ gitlab_test_user }}', add initial data file, commit, and push"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    WORKDIR="/tmp/gitlab-setup-once-{{ ansible_date_time.epoch }}"
+    trap 'rm -rf "$WORKDIR"' EXIT
+    mkdir -p "$WORKDIR"
+    AUTH_URL="$(echo '{{ gitlab_external_url }}' | sed "s#://#://{{ gitlab_test_user }}:{{ test_user_token }}@#")/{{ project_path }}.git"
+    git clone "$AUTH_URL" "$WORKDIR/repo"
+    cd "$WORKDIR/repo"
+    git config user.name "{{ gitlab_test_user_name }}"
+    git config user.email "{{ gitlab_test_user_email }}"
+    if [ ! -f "{{ gitlab_test_data_file }}" ]; then
+      echo "INITIAL_DATA|user={{ gitlab_test_user }}|time={{ ansible_date_time.iso8601 }}" > "{{ gitlab_test_data_file }}"
+      git add "{{ gitlab_test_data_file }}"
+      git commit -m "chore: initial data added by {{ gitlab_test_user }}"
+      git push origin main
+      echo "PUSHED_SHA=$(git rev-parse HEAD)"
+    else
+      echo "ALREADY_INITIALIZED=$(git rev-parse HEAD)"
+    fi
+  args:
+    executable: /bin/bash
+  register: initial_push
+  changed_when: "'PUSHED_SHA=' in initial_push.stdout"
+  no_log: true

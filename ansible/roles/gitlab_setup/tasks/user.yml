@@ -1,0 +1,35 @@
+---
+# 建立非管理員使用者（透過 Users::CreateService 確保個人 Namespace 與 Organization 正確初始化）
+
+- name: "Ensure non-admin user '{{ gitlab_test_user }}' exists in GitLab"
+  ansible.builtin.command: >
+    docker exec {{ gitlab_container_name }} gitlab-rails runner
+    'u = User.find_by_username("{{ gitlab_test_user }}");
+     if u.nil?
+       admin_user = User.find_by_username!("root");
+       org = Organizations::Organization.first;
+       res = Users::CreateService.new(admin_user, {
+         username: "{{ gitlab_test_user }}",
+         name: "{{ gitlab_test_user_name }}",
+         email: "{{ gitlab_test_user_email }}",
+         password: "{{ gitlab_test_user_password }}",
+         password_confirmation: "{{ gitlab_test_user_password }}",
+         admin: false,
+         skip_confirmation: true,
+         organization_id: org&.id
+       }).execute;
+       raise "Create failed: #{res.message}" unless res.success?;
+       u = res.payload[:user];
+       puts "USER_CREATED=#{u.username}:admin=#{u.admin}"
+     else
+       puts "USER_EXISTS=#{u.username}:admin=#{u.admin}"
+     end'
+  register: create_user_result
+  changed_when: "'USER_CREATED=' in create_user_result.stdout"
+
+- name: "Verify user '{{ gitlab_test_user }}' is NOT an admin"
+  ansible.builtin.assert:
+    that:
+      - "'admin=false' in create_user_result.stdout"
+    fail_msg: "User {{ gitlab_test_user }} must not be an admin! Output: {{ create_user_result.stdout }}"
+    success_msg: "User {{ gitlab_test_user }} verified (non-admin): {{ create_user_result.stdout_lines | last }}"

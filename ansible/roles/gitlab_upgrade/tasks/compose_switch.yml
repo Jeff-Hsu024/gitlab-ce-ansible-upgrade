@@ -1,0 +1,58 @@
+---
+# 停機 + curl 確認 -> 僅修改 docker-compose.yml 的 image 版本號 -> 啟動 + curl 等待 HTTP 200
+
+- name: "Stop GitLab using 'docker compose down'"
+  ansible.builtin.command: docker compose down
+  args:
+    chdir: "{{ gitlab_compose_dir }}"
+  register: compose_down_result
+  changed_when: true
+
+- name: "Curl check - verify GitLab HTTP endpoint is stopped"
+  ansible.builtin.shell: |
+    curl -sS -o /dev/null -w "%{http_code}" --max-time 5 "{{ gitlab_external_url }}/users/sign_in" || true
+  register: curl_after_down
+  changed_when: false
+
+- name: "Assert GitLab is down (HTTP code is 000 / unreachable)"
+  ansible.builtin.assert:
+    that:
+      - (curl_after_down.stdout | trim) == "000" or (curl_after_down.stdout | trim) == ""
+    fail_msg: "Expected GitLab to be stopped, but curl returned HTTP {{ curl_after_down.stdout }}"
+    success_msg: "Curl check OK: GitLab is stopped (HTTP={{ curl_after_down.stdout | trim }})"
+
+- name: "Modify docker-compose.yml - update ONLY the image version line"
+  ansible.builtin.replace:
+    path: "{{ gitlab_compose_file }}"
+    regexp: '^(\s*image:\s*){{ gitlab_image_repo | regex_escape }}:[^\s]+'
+    replace: '\g<1>{{ gitlab_image_repo }}:{{ gitlab_version }}'
+  register: compose_image_update
+
+- name: "Verify updated image line in docker-compose.yml"
+  ansible.builtin.command: grep -n "image:" "{{ gitlab_compose_file }}"
+  register: compose_image_grep
+  changed_when: false
+
+- name: "Show updated image line"
+  ansible.builtin.debug:
+    msg: "Updated docker-compose.yml -> {{ compose_image_grep.stdout | trim }}"
+
+- name: "Start GitLab using 'docker compose up -d'"
+  ansible.builtin.command: docker compose up -d
+  args:
+    chdir: "{{ gitlab_compose_dir }}"
+  register: compose_up_result
+  changed_when: true
+
+- name: "Curl check - wait until GitLab Web UI returns HTTP 200"
+  ansible.builtin.shell: |
+    curl -sS -o /dev/null -w "%{http_code}" --max-time 10 "{{ gitlab_external_url }}/users/sign_in" || true
+  register: curl_after_up
+  until: (curl_after_up.stdout | trim) == "200"
+  retries: "{{ gitlab_wait_retries }}"
+  delay: "{{ gitlab_wait_delay_sec }}"
+  changed_when: false
+
+- name: "Confirm curl check passed"
+  ansible.builtin.debug:
+    msg: "Curl check OK: {{ gitlab_external_url }}/users/sign_in returned HTTP {{ curl_after_up.stdout | trim }}"

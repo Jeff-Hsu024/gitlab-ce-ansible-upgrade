@@ -1,0 +1,25 @@
+---
+# 檢查 GitLab Omnibus 服務狀態（0 down）與目前安裝版本
+# 可被 gitlab_upgrade Role 透過 include_role(tasks_from: services.yml) 重用
+
+- name: "Check GitLab Omnibus services with 'docker exec ... gitlab-ctl status'"
+  ansible.builtin.command: >
+    docker exec {{ gitlab_container_name }} gitlab-ctl status
+  register: gitlab_ctl_status
+  until: gitlab_ctl_status.stdout_lines | select('match', '^down:') | list | length == 0
+  retries: "{{ gitlab_service_check_retries | default(1) }}"
+  delay: "{{ gitlab_service_check_delay_sec | default(10) }}"
+  changed_when: false
+
+- name: "Assert all Omnibus services are running (0 down)"
+  ansible.builtin.assert:
+    that:
+      - gitlab_ctl_status.stdout_lines | select('match', '^down:') | list | length == 0
+    fail_msg: "Some GitLab services are down:\n{{ gitlab_ctl_status.stdout }}"
+    success_msg: "GitLab status OK: {{ gitlab_ctl_status.stdout_lines | length }} services running, 0 down"
+
+- name: "Read installed GitLab version manifest"
+  ansible.builtin.command: >
+    docker exec {{ gitlab_container_name }} head -n 1 /opt/gitlab/version-manifest.txt
+  register: gitlab_version_manifest
+  changed_when: false

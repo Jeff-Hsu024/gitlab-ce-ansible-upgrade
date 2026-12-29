@@ -1,0 +1,24 @@
+---
+# ==============================================================================
+# Role: gitlab_setup (一次性前置作業)
+# ------------------------------------------------------------------------------
+# 依序執行：建立非管理員帳號 -> 建立/驗證 PAT -> 建立專案並推送初始測試資料
+# ==============================================================================
+
+- name: "Step 1 - Ensure non-admin test user exists"
+  ansible.builtin.include_tasks: user.yml
+
+- name: "Step 2 - Ensure Personal Access Token exists and is valid"
+  ansible.builtin.include_tasks: token.yml
+
+- name: "Step 3 - Ensure test project exists and push initial Git data"
+  ansible.builtin.include_tasks: project_init.yml
+
+- name: "Print One-Time Setup summary"
+  ansible.builtin.debug:
+    msg:
+      - "=== One-Time Setup COMPLETED ==="
+      - "User       : {{ gitlab_test_user }} (non-admin)"
+      - "Token File : {{ gitlab_test_token_file }} (mode 0600)"
+      - "Project    : {{ project_path }} (id={{ project_id }})"
+      - "Data File  : {{ gitlab_test_data_file }} ({{ initial_push.stdout_lines | last }})"

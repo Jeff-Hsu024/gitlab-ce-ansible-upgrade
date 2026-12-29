@@ -1,0 +1,16 @@
+---
+# gitlab_upgrade Role 預設變數
+gitlab_compose_dir: /home/antigravity/gitlab-ce
+gitlab_compose_file: /home/antigravity/gitlab-ce/docker-compose.yml
+gitlab_container_name: gitlab-ce
+gitlab_image_repo: gitlab/gitlab-ce
+gitlab_external_url: http://localhost:8080
+
+# 升版後等待服務與遷移就緒的重試設定
+gitlab_wait_retries: 60
+gitlab_wait_delay_sec: 10
+gitlab_upgrade_service_retries: 30
+gitlab_upgrade_migration_retries: 30
+gitlab_upgrade_bgm_retries: 30
+gitlab_bgm_wait_delay_sec: 10
+gitlab_require_bgm_finished: false

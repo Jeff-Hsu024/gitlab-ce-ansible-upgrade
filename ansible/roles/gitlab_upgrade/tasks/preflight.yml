@@ -1,0 +1,25 @@
+---
+# 停機前防呆：驗證必填參數 gitlab_version，並先確認/預拉目標映像避免拉取失敗造成停機
+
+- name: "Validate required parameter 'gitlab_version'"
+  ansible.builtin.assert:
+    that:
+      - gitlab_version is defined
+      - (gitlab_version | string | trim | length) > 0
+    fail_msg: >-
+      請透過參數傳入目標版本，例如：
+      ansible-playbook playbooks/upgrade.yml -e gitlab_version=19.7.0-ce.0
+    success_msg: "Target GitLab CE image version: {{ gitlab_image_repo }}:{{ gitlab_version }}"
+
+- name: "Check if target image already exists locally"
+  ansible.builtin.command: >
+    docker image inspect {{ gitlab_image_repo }}:{{ gitlab_version }}
+  register: local_image_check
+  failed_when: false
+  changed_when: false
+
+- name: "Pull target image before stopping GitLab (only if not cached locally)"
+  ansible.builtin.command: >
+    docker pull {{ gitlab_image_repo }}:{{ gitlab_version }}
+  when: local_image_check.rc != 0
+  changed_when: true
