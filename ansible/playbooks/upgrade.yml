@@ -1,0 +1,152 @@
+---
+# C.1 流程 - 升版
+#   1. ansible 用 docker compose down 停止 gitlab; curl check
+#   2. ansible modify docker-compose.yml 只改 image version (由參數 -e gitlab_version=... 傳入)
+#   3. ansible 用 docker compose up -d 啟動; curl check
+#   4. ansible 用 gitlab-ctl 與背景遷移指令確認服務與背景遷移 status
+
+- name: "C.1 GitLab CE Upgrade via Docker Compose"
+  hosts: gitlab
+  gather_facts: true
+
+  tasks:
+    - name: "[C.1.0] Validate required parameter 'gitlab_version'"
+      ansible.builtin.assert:
+        that:
+          - gitlab_version is defined
+          - (gitlab_version | string | trim | length) > 0
+        fail_msg: >-
+          請透過參數傳入目標版本，例如：
+          ansible-playbook playbooks/upgrade.yml -e gitlab_version=19.7.0-ce.0
+        success_msg: "Target GitLab CE image version: {{ gitlab_image_repo }}:{{ gitlab_version }}"
+
+    - name: "[C.1.0] Check if target image already exists locally"
+      ansible.builtin.command: >
+        docker image inspect {{ gitlab_image_repo }}:{{ gitlab_version }}
+      register: local_image_check
+      failed_when: false
+      changed_when: false
+
+    - name: "[C.1.0] Pull target image before stopping GitLab (only if not cached locally)"
+      ansible.builtin.command: >
+        docker pull {{ gitlab_image_repo }}:{{ gitlab_version }}
+      when: local_image_check.rc != 0
+      changed_when: true
+
+    - name: "[C.1.1] Stop GitLab using 'docker compose down'"
+      ansible.builtin.command: docker compose down
+      args:
+        chdir: "{{ gitlab_compose_dir }}"
+      register: compose_down_result
+      changed_when: true
+
+    - name: "[C.1.1] Curl check - verify GitLab HTTP endpoint is stopped"
+      ansible.builtin.shell: |
+        curl -sS -o /dev/null -w "%{http_code}" --max-time 5 "{{ gitlab_external_url }}/users/sign_in" || true
+      register: curl_after_down
+      changed_when: false
+
+    - name: "[C.1.1] Assert GitLab is down (HTTP code is 000 / unreachable)"
+      ansible.builtin.assert:
+        that:
+          - (curl_after_down.stdout | trim) == "000" or (curl_after_down.stdout | trim) == ""
+        fail_msg: "Expected GitLab to be stopped, but curl returned HTTP {{ curl_after_down.stdout }}"
+        success_msg: "Curl check OK: GitLab is stopped (HTTP={{ curl_after_down.stdout | trim }})"
+
+    - name: "[C.1.2] Modify docker-compose.yml - change ONLY the image version line"
+      ansible.builtin.replace:
+        path: "{{ gitlab_compose_file }}"
+        regexp: '^(\s*image:\s*){{ gitlab_image_repo | regex_escape }}:[^\s]+'
+        replace: '\g<1>{{ gitlab_image_repo }}:{{ gitlab_version }}'
+      register: compose_image_update
+
+    - name: "[C.1.2] Verify updated image line in docker-compose.yml"
+      ansible.builtin.command: grep -n "image:" "{{ gitlab_compose_file }}"
+      register: compose_image_grep
+      changed_when: false
+
+    - name: "[C.1.2] Show updated image line"
+      ansible.builtin.debug:
+        msg: "Updated docker-compose.yml -> {{ compose_image_grep.stdout | trim }}"
+
+    - name: "[C.1.3] Start GitLab using 'docker compose up -d'"
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ gitlab_compose_dir }}"
+      register: compose_up_result
+      changed_when: true
+
+    - name: "[C.1.3] Curl check - wait until GitLab Web UI returns HTTP 200"
+      ansible.builtin.shell: |
+        curl -sS -o /dev/null -w "%{http_code}" --max-time 10 "{{ gitlab_external_url }}/users/sign_in" || true
+      register: curl_after_up
+      until: (curl_after_up.stdout | trim) == "200"
+      retries: "{{ gitlab_wait_retries }}"
+      delay: "{{ gitlab_wait_delay_sec }}"
+      changed_when: false
+
+    - name: "[C.1.3] Confirm curl check passed"
+      ansible.builtin.debug:
+        msg: "Curl check OK: {{ gitlab_external_url }}/users/sign_in returned HTTP {{ curl_after_up.stdout | trim }}"
+
+    - name: "[C.1.4] Check Omnibus services via 'gitlab-ctl status'"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-ctl status
+      register: gitlab_ctl_status
+      until: gitlab_ctl_status.stdout_lines | select('match', '^down:') | list | length == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: "[C.1.4] Wait for DB migrations (gitlab-rake db:migrate:status) to have 0 down"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-rake db:migrate:status
+      register: db_migrate_status
+      until: db_migrate_status.stdout_lines | select('match', '^\\s*down\\s+') | list | length == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: "[C.1.4] Check Batched Background Migrations via 'docker exec ... gitlab-psql'"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-psql -d gitlabhq_production -tAc
+        "SELECT json_build_object(
+          'total', count(*),
+          'paused', count(*) FILTER (WHERE status = 0),
+          'active', count(*) FILTER (WHERE status = 1),
+          'finished', count(*) FILTER (WHERE status IN (3, 6)),
+          'failed', count(*) FILTER (WHERE status = 4),
+          'finalizing', count(*) FILTER (WHERE status = 5)
+        ) FROM batched_background_migrations;"
+      register: bgm_status_raw
+      until: >-
+        ((bgm_status_raw.stdout | trim | from_json).failed | int) == 0 and
+        (not (gitlab_require_bgm_finished | bool) or
+          (((bgm_status_raw.stdout | trim | from_json).active | int) == 0 and
+           ((bgm_status_raw.stdout | trim | from_json).finalizing | int) == 0))
+      retries: "{{ gitlab_bgm_wait_retries }}"
+      delay: "{{ gitlab_bgm_wait_delay_sec }}"
+      changed_when: false
+
+    - name: "[C.1.4] Assert Batched Background Migrations have 0 failed"
+      ansible.builtin.assert:
+        that:
+          - ((bgm_status_raw.stdout | trim | from_json).failed | int) == 0
+        fail_msg: "Batched background migrations failed: {{ bgm_status_raw.stdout | trim }}"
+        success_msg: "Batched background migrations healthy: {{ bgm_status_raw.stdout | trim }}"
+
+    - name: "[C.1.4] Read running GitLab CE version"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} head -n 1 /opt/gitlab/version-manifest.txt
+      register: upgraded_version
+      changed_when: false
+
+    - name: "[C.1] Upgrade Summary"
+      ansible.builtin.debug:
+        msg:
+          - "=== C.1 GitLab CE Upgrade PASSED ==="
+          - "Running Version : {{ upgraded_version.stdout | trim }}"
+          - "Compose Image   : {{ compose_image_grep.stdout | trim }}"
+          - "HTTP Check      : {{ curl_after_up.stdout | trim }}"
+          - "Omnibus Status  : {{ gitlab_ctl_status.stdout_lines | length }} running, 0 down"
+          - "BGM Status      : {{ bgm_status_raw.stdout | trim }}"

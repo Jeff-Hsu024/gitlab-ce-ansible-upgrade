@@ -1,0 +1,147 @@
+---
+# C.3 流程 - Function Check
+#   1. ansible 用 chieh account 測試 git clone / edit / commit / push 修改資料
+#   2. ansible 用 chieh user token 搭配 GitLab API 確認編輯後資料確實有進 GitLab
+
+- name: "C.3 GitLab CE Function Check (User chieh Git + API verification)"
+  hosts: gitlab
+  gather_facts: true
+  vars:
+    check_phase: "function_check"
+
+  tasks:
+    - name: Ensure reports directory exists
+      ansible.builtin.file:
+        path: "{{ gitlab_reports_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Check that '{{ gitlab_test_user }}' token file exists
+      ansible.builtin.stat:
+        path: "{{ gitlab_test_token_file }}"
+      register: chieh_token_stat
+
+    - name: Assert token file exists (run setup_once.yml first if missing)
+      ansible.builtin.assert:
+        that:
+          - chieh_token_stat.stat.exists
+        fail_msg: "Token file {{ gitlab_test_token_file }} not found. Please run 'ansible-playbook playbooks/setup_once.yml' first."
+
+    - name: Load '{{ gitlab_test_user }}' user token
+      ansible.builtin.slurp:
+        src: "{{ gitlab_test_token_file }}"
+      register: chieh_token_slurp
+      no_log: true
+
+    - name: Set function check facts
+      ansible.builtin.set_fact:
+        chieh_token: "{{ chieh_token_slurp.content | b64decode | trim }}"
+        project_path: "{{ gitlab_test_user }}/{{ gitlab_test_project_name }}"
+        project_path_encoded: "{{ (gitlab_test_user ~ '/' ~ gitlab_test_project_name) | urlencode | replace('/', '%2F') }}"
+        edit_marker: "FUNC_CHECK|phase={{ check_phase }}|user={{ gitlab_test_user }}|ts={{ ansible_date_time.iso8601_basic_short }}"
+        func_workdir: "/tmp/gitlab-c3-func-{{ ansible_date_time.epoch }}"
+      no_log: true
+
+    - name: Query current GitLab version via API using '{{ gitlab_test_user }}' token
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/version"
+        method: GET
+        headers:
+          PRIVATE-TOKEN: "{{ chieh_token }}"
+        status_code: 200
+      register: gitlab_api_version
+      no_log: true
+
+    # C.3.1 用 chieh account 測試 git clone / edit / commit / push 修改資料
+    - name: "[C.3.1] Git clone, edit, commit, and push as '{{ gitlab_test_user }}'"
+      block:
+        - name: "[C.3.1] Execute git clone/edit/commit/push on {{ project_path }}"
+          ansible.builtin.shell: |
+            set -euo pipefail
+            rm -rf "{{ func_workdir }}"
+            mkdir -p "{{ func_workdir }}"
+            AUTH_URL="$(echo '{{ gitlab_external_url }}' | sed "s#://#://{{ gitlab_test_user }}:{{ chieh_token }}@#")/{{ project_path }}.git"
+            git clone "$AUTH_URL" "{{ func_workdir }}/repo"
+            cd "{{ func_workdir }}/repo"
+            git config user.name "{{ gitlab_test_user_name }}"
+            git config user.email "{{ gitlab_test_user_email }}"
+            echo "{{ edit_marker }}|version={{ gitlab_api_version.json.version }}" >> "{{ gitlab_test_data_file }}"
+            git add "{{ gitlab_test_data_file }}"
+            git commit -m "test: C.3 function check edit ({{ check_phase }} @ {{ gitlab_api_version.json.version }})"
+            git push origin main
+            git rev-parse HEAD
+          args:
+            executable: /bin/bash
+          register: git_push_result
+          changed_when: true
+          no_log: true
+
+        - name: "[C.3.1] Record pushed commit SHA"
+          ansible.builtin.set_fact:
+            pushed_sha: "{{ git_push_result.stdout_lines | last | trim }}"
+
+      always:
+        - name: Cleanup local temporary git clone directory
+          ansible.builtin.file:
+            path: "{{ func_workdir }}"
+            state: absent
+
+    # C.3.2 用 chieh user token 搭配 GitLab API 確認編輯後資料確實有進 GitLab
+    - name: "[C.3.2] Verify pushed commit exists via GitLab Commits API (using '{{ gitlab_test_user }}' token)"
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/projects/{{ project_path_encoded }}/repository/commits/{{ pushed_sha }}"
+        method: GET
+        headers:
+          PRIVATE-TOKEN: "{{ chieh_token }}"
+        status_code: 200
+      register: api_commit_check
+      no_log: true
+
+    - name: "[C.3.2] Fetch raw '{{ gitlab_test_data_file }}' via GitLab Repository Files API (using '{{ gitlab_test_user }}' token)"
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/projects/{{ project_path_encoded }}/repository/files/{{ gitlab_test_data_file | urlencode }}/raw?ref=main"
+        method: GET
+        headers:
+          PRIVATE-TOKEN: "{{ chieh_token }}"
+        return_content: true
+        status_code: 200
+      register: api_file_raw_check
+      no_log: true
+
+    - name: "[C.3.2] Assert edited data and commit SHA are present in GitLab"
+      ansible.builtin.assert:
+        that:
+          - api_commit_check.json.id == pushed_sha
+          - edit_marker in api_file_raw_check.content
+        fail_msg: "API verification failed! Expected commit {{ pushed_sha }} and marker '{{ edit_marker }}'."
+        success_msg: "API verified: commit {{ pushed_sha[:12] }} and edited line '{{ edit_marker }}' exist in GitLab!"
+
+    - name: Write C.3 Function Check report
+      ansible.builtin.copy:
+        dest: "{{ gitlab_reports_dir }}/c3_function_check_{{ check_phase }}_{{ ansible_date_time.iso8601_basic_short }}.md"
+        mode: "0644"
+        content: |
+          # C.3 GitLab CE Function Check Report ({{ check_phase }})
+
+          - **Timestamp**: {{ ansible_date_time.iso8601 }}
+          - **GitLab Version (API)**: `{{ gitlab_api_version.json.version }}`
+          - **User**: `{{ gitlab_test_user }}`
+          - **Project**: `{{ project_path }}`
+          - **Edited File**: `{{ gitlab_test_data_file }}`
+          - **Pushed Commit SHA**: `{{ pushed_sha }}`
+          - **API Commit Verification**: `PASS` (`author_name={{ api_commit_check.json.author_name }}`)
+          - **API File Content Verification**: `PASS` (marker `{{ edit_marker }}` matched)
+
+          ## Current `{{ gitlab_test_data_file }}` in GitLab (`main`)
+          ```text
+          {{ api_file_raw_check.content | trim }}
+          ```
+
+    - name: "[C.3] Function Check Summary"
+      ansible.builtin.debug:
+        msg:
+          - "=== C.3 Function Check PASSED ==="
+          - "Version : {{ gitlab_api_version.json.version }}"
+          - "User    : {{ gitlab_test_user }} | Project: {{ project_path }}"
+          - "Git Push: {{ pushed_sha[:12] }} -> {{ gitlab_test_data_file }}"
+          - "API Check: Commit & edited content verified via GitLab API"

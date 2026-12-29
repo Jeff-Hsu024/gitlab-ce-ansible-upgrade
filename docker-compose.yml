@@ -1,0 +1,24 @@
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:19.5.11-ce.0
+    container_name: gitlab-ce
+    restart: unless-stopped
+    hostname: ${GITLAB_HOSTNAME:-localhost}
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url '${GITLAB_EXTERNAL_URL:-http://localhost:8080}'
+        nginx['listen_port'] = 80
+        nginx['listen_https'] = false
+        gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT:-2222}
+        gitlab_rails['time_zone'] = '${GITLAB_TIMEZONE:-Asia/Taipei}'
+        # Resource tuning for 4 vCPU / 15 GiB RAM VM
+        puma['worker_processes'] = 2
+        sidekiq['concurrency'] = 10
+    ports:
+      - "${GITLAB_HTTP_PORT:-8080}:80"
+      - "${GITLAB_SSH_PORT:-2222}:22"
+    volumes:
+      - ./volumes/config:/etc/gitlab
+      - ./volumes/logs:/var/log/gitlab
+      - ./volumes/data:/var/opt/gitlab
+    shm_size: "256m"

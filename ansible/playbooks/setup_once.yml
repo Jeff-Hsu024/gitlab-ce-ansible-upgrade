@@ -1,0 +1,186 @@
+---
+# A. 一次性前置作業：
+#   1. 建立 admin 以外的 user: chieh
+#   2. chieh 建立 user token (PAT)，保存供 C.3 使用
+#   3. 使用 chieh 建立 project
+#   4. 使用 chieh 執行 git clone, add/commit/push 添加初始資料
+
+- name: "A. One-Time Setup - Create user chieh, token, project, and initial git push"
+  hosts: gitlab
+  gather_facts: true
+
+  tasks:
+    - name: "[A.1] Ensure non-admin user '{{ gitlab_test_user }}' exists in GitLab"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-rails runner
+        'u = User.find_by_username("{{ gitlab_test_user }}");
+         if u.nil?
+           admin_user = User.find_by_username!("root");
+           org = Organizations::Organization.first;
+           res = Users::CreateService.new(admin_user, {
+             username: "{{ gitlab_test_user }}",
+             name: "{{ gitlab_test_user_name }}",
+             email: "{{ gitlab_test_user_email }}",
+             password: "{{ gitlab_test_user_password }}",
+             password_confirmation: "{{ gitlab_test_user_password }}",
+             admin: false,
+             skip_confirmation: true,
+             organization_id: org&.id
+           }).execute;
+           raise "Create failed: #{res.message}" unless res.success?;
+           u = res.payload[:user];
+           puts "USER_CREATED=#{u.username}:admin=#{u.admin}"
+         else
+           puts "USER_EXISTS=#{u.username}:admin=#{u.admin}"
+         end'
+      register: create_user_result
+      changed_when: "'USER_CREATED=' in create_user_result.stdout"
+
+    - name: "[A.1] Verify user '{{ gitlab_test_user }}' is NOT an admin"
+      ansible.builtin.assert:
+        that:
+          - "'admin=false' in create_user_result.stdout"
+        fail_msg: "User {{ gitlab_test_user }} must not be an admin! Output: {{ create_user_result.stdout }}"
+        success_msg: "User {{ gitlab_test_user }} verified (non-admin): {{ create_user_result.stdout_lines | last }}"
+
+    - name: "[A.2] Check if token file already exists"
+      ansible.builtin.stat:
+        path: "{{ gitlab_test_token_file }}"
+      register: token_file_stat
+
+    - name: "[A.2] Read existing token file if present"
+      ansible.builtin.slurp:
+        src: "{{ gitlab_test_token_file }}"
+      register: existing_token_slurp
+      when: token_file_stat.stat.exists
+      no_log: true
+
+    - name: "[A.2] Validate existing token against GitLab API"
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/user"
+        method: GET
+        headers:
+          PRIVATE-TOKEN: "{{ existing_token_slurp.content | b64decode | trim }}"
+        status_code: [200, 401]
+      register: existing_token_check
+      when: token_file_stat.stat.exists
+      no_log: true
+
+    - name: "[A.2] Create Personal Access Token for '{{ gitlab_test_user }}' when missing or invalid"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-rails runner
+        'u = User.find_by_username!("{{ gitlab_test_user }}");
+         u.personal_access_tokens.where(name: "{{ gitlab_test_token_name }}").find_each(&:revoke!);
+         t = u.personal_access_tokens.create!(
+           name: "{{ gitlab_test_token_name }}",
+           scopes: [:api, :read_repository, :write_repository],
+           expires_at: 30.days.from_now.to_date
+         );
+         puts "PAT_TOKEN=#{t.token}"'
+      register: new_pat_cmd
+      when: not token_file_stat.stat.exists or (existing_token_check.status | default(401)) != 200
+      changed_when: true
+      no_log: true
+
+    - name: "[A.2] Save '{{ gitlab_test_user }}' token to {{ gitlab_test_token_file }}"
+      ansible.builtin.copy:
+        content: "{{ (new_pat_cmd.stdout_lines | select('match', '^PAT_TOKEN=') | first | regex_replace('^PAT_TOKEN=', '')) }}\n"
+        dest: "{{ gitlab_test_token_file }}"
+        mode: "0600"
+      when: new_pat_cmd is changed
+      no_log: true
+
+    - name: "[A.2] Load active '{{ gitlab_test_user }}' token into fact"
+      ansible.builtin.slurp:
+        src: "{{ gitlab_test_token_file }}"
+      register: active_token_slurp
+      no_log: true
+
+    - name: "[A.2] Set active token fact"
+      ansible.builtin.set_fact:
+        chieh_token: "{{ active_token_slurp.content | b64decode | trim }}"
+      no_log: true
+
+    - name: "[A.2] Verify '{{ gitlab_test_user }}' token via /api/v4/user"
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/user"
+        method: GET
+        headers:
+          PRIVATE-TOKEN: "{{ chieh_token }}"
+        status_code: 200
+      register: token_verify_api
+      no_log: true
+
+    - name: "[A.2] Assert token belongs to '{{ gitlab_test_user }}'"
+      ansible.builtin.assert:
+        that:
+          - token_verify_api.json.username == gitlab_test_user
+        fail_msg: "Token user mismatch!"
+        success_msg: "Token verified for user '{{ token_verify_api.json.username }}' (saved at {{ gitlab_test_token_file }})"
+
+    - name: "[A.3] Check if project '{{ gitlab_test_user }}/{{ gitlab_test_project_name }}' already exists"
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/projects/{{ (gitlab_test_user ~ '/' ~ gitlab_test_project_name) | urlencode | replace('/', '%2F') }}"
+        method: GET
+        headers:
+          PRIVATE-TOKEN: "{{ chieh_token }}"
+        status_code: [200, 404]
+      register: project_lookup
+      no_log: true
+
+    - name: "[A.3] Create project '{{ gitlab_test_project_name }}' as user '{{ gitlab_test_user }}'"
+      ansible.builtin.uri:
+        url: "{{ gitlab_external_url }}/api/v4/projects"
+        method: POST
+        headers:
+          PRIVATE-TOKEN: "{{ chieh_token }}"
+        body_format: json
+        body:
+          name: "{{ gitlab_test_project_name }}"
+          visibility: "private"
+          initialize_with_readme: true
+          default_branch: "main"
+        status_code: 201
+      register: project_create
+      when: project_lookup.status == 404
+      no_log: true
+
+    - name: "[A.3] Set project metadata"
+      ansible.builtin.set_fact:
+        project_id: "{{ project_lookup.json.id if project_lookup.status == 200 else project_create.json.id }}"
+        project_path: "{{ project_lookup.json.path_with_namespace if project_lookup.status == 200 else project_create.json.path_with_namespace }}"
+
+    - name: "[A.4] Clone project as '{{ gitlab_test_user }}', add initial data, commit, and push"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        WORKDIR="/tmp/gitlab-setup-once-{{ ansible_date_time.epoch }}"
+        trap 'rm -rf "$WORKDIR"' EXIT
+        mkdir -p "$WORKDIR"
+        AUTH_URL="$(echo '{{ gitlab_external_url }}' | sed "s#://#://{{ gitlab_test_user }}:{{ chieh_token }}@#")/{{ project_path }}.git"
+        git clone "$AUTH_URL" "$WORKDIR/repo"
+        cd "$WORKDIR/repo"
+        git config user.name "{{ gitlab_test_user_name }}"
+        git config user.email "{{ gitlab_test_user_email }}"
+        if [ ! -f "{{ gitlab_test_data_file }}" ]; then
+          echo "INITIAL_DATA|user={{ gitlab_test_user }}|time={{ ansible_date_time.iso8601 }}" > "{{ gitlab_test_data_file }}"
+          git add "{{ gitlab_test_data_file }}"
+          git commit -m "chore: initial data added by {{ gitlab_test_user }}"
+          git push origin main
+          echo "PUSHED_SHA=$(git rev-parse HEAD)"
+        else
+          echo "ALREADY_INITIALIZED=$(git rev-parse HEAD)"
+        fi
+      args:
+        executable: /bin/bash
+      register: initial_push
+      changed_when: "'PUSHED_SHA=' in initial_push.stdout"
+      no_log: true
+
+    - name: "[A] Summary of One-Time Setup"
+      ansible.builtin.debug:
+        msg:
+          - "=== One-Time Setup COMPLETED ==="
+          - "User       : {{ gitlab_test_user }} (non-admin)"
+          - "Token File : {{ gitlab_test_token_file }} (mode 0600)"
+          - "Project    : {{ project_path }} (id={{ project_id }})"
+          - "Data File  : {{ gitlab_test_data_file }} ({{ initial_push.stdout_lines | last }})"

@@ -1,0 +1,17 @@
+# Secrets & local tokens
+.chieh_token
+**/.chieh_token
+*.pem
+*.key
+
+# GitLab runtime data & snapshots
+volumes/
+snapshots/
+backups/
+*.tar
+*.tar.gz
+
+# Ansible transient files
+*.retry
+__pycache__/
+.DS_Store

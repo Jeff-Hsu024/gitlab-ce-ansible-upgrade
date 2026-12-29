@@ -1,0 +1,143 @@
+---
+# C.2 流程 - System Check
+#   1. ansible 用 docker command check container
+#   2. ansible 用 docker exec command check gitlab status
+#   3. ansible 用 docker exec command check gitlab 遷移 status
+
+- name: "C.2 GitLab CE System Check"
+  hosts: gitlab
+  gather_facts: true
+  vars:
+    check_phase: "system_check"
+
+  tasks:
+    - name: Ensure reports directory exists
+      ansible.builtin.file:
+        path: "{{ gitlab_reports_dir }}"
+        state: directory
+        mode: "0755"
+
+    # C.2.1 docker command check container
+    - name: "[C.2.1] Check container with 'docker ps'"
+      ansible.builtin.command: >
+        docker ps --filter "name=^{{ gitlab_container_name }}$"
+        --format "table {{ '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' }}"
+      register: docker_ps_out
+      changed_when: false
+
+    - name: "[C.2.1] Inspect container status and health with 'docker inspect'"
+      ansible.builtin.command: >
+        docker inspect --format
+        '{"status":"{{ "{{.State.Status}}" }}","health":"{{ "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" }}","image":"{{ "{{.Config.Image}}" }}","started_at":"{{ "{{.State.StartedAt}}" }}"}'
+        {{ gitlab_container_name }}
+      register: container_inspect_raw
+      changed_when: false
+
+    - name: "[C.2.1] Parse container info"
+      ansible.builtin.set_fact:
+        container_info: "{{ container_inspect_raw.stdout | from_json }}"
+
+    - name: "[C.2.1] Assert container is running and healthy"
+      ansible.builtin.assert:
+        that:
+          - container_info.status == "running"
+          - container_info.health == "healthy"
+        fail_msg: "Container {{ gitlab_container_name }} unhealthy: {{ container_info }}"
+        success_msg: "Container OK: {{ container_info.image }} ({{ container_info.status }} / {{ container_info.health }})"
+
+    # C.2.2 docker exec command check gitlab status
+    - name: "[C.2.2] Check GitLab Omnibus services with 'docker exec ... gitlab-ctl status'"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-ctl status
+      register: gitlab_ctl_status
+      changed_when: false
+
+    - name: "[C.2.2] Assert all Omnibus services are running (0 down)"
+      ansible.builtin.assert:
+        that:
+          - gitlab_ctl_status.stdout_lines | select('match', '^down:') | list | length == 0
+        fail_msg: "Some GitLab services are down:\n{{ gitlab_ctl_status.stdout }}"
+        success_msg: "GitLab status OK: {{ gitlab_ctl_status.stdout_lines | length }} services running, 0 down"
+
+    - name: "[C.2.2] Check GitLab version manifest"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} head -n 1 /opt/gitlab/version-manifest.txt
+      register: gitlab_version_manifest
+      changed_when: false
+
+    # C.2.3 docker exec command check gitlab 遷移 status
+    - name: "[C.2.3] Check DB migration status with 'docker exec ... gitlab-rake db:migrate:status'"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-rake db:migrate:status
+      register: db_migrate_status
+      changed_when: false
+
+    - name: "[C.2.3] Count pending (down) DB migrations"
+      ansible.builtin.set_fact:
+        down_migrations_count: "{{ db_migrate_status.stdout_lines | select('match', '^\\s*down\\s+') | list | length | int }}"
+
+    - name: "[C.2.3] Assert 0 pending DB migrations"
+      ansible.builtin.assert:
+        that:
+          - (down_migrations_count | int) == 0
+        fail_msg: "Found {{ down_migrations_count }} pending (down) DB migrations!"
+        success_msg: "DB migrations OK: 0 down"
+
+    - name: "[C.2.3] Check Batched Background Migrations via 'docker exec ... gitlab-psql'"
+      ansible.builtin.command: >
+        docker exec {{ gitlab_container_name }} gitlab-psql -d gitlabhq_production -tAc
+        "SELECT json_build_object(
+          'total', count(*),
+          'paused', count(*) FILTER (WHERE status = 0),
+          'active', count(*) FILTER (WHERE status = 1),
+          'finished', count(*) FILTER (WHERE status IN (3, 6)),
+          'failed', count(*) FILTER (WHERE status = 4),
+          'finalizing', count(*) FILTER (WHERE status = 5)
+        ) FROM batched_background_migrations;"
+      register: bgm_status_raw
+      changed_when: false
+
+    - name: "[C.2.3] Parse Batched Background Migrations JSON"
+      ansible.builtin.set_fact:
+        bgm_status: "{{ bgm_status_raw.stdout | trim | from_json }}"
+
+    - name: "[C.2.3] Assert Batched Background Migrations have 0 failed (and 0 active if strict)"
+      ansible.builtin.assert:
+        that:
+          - (bgm_status.failed | int) == 0
+          - (not (gitlab_require_bgm_finished | bool)) or ((bgm_status.active | int) == 0 and (bgm_status.finalizing | int) == 0)
+        fail_msg: "Batched background migrations not clean: {{ bgm_status }}"
+        success_msg: "Batched background migrations OK: {{ bgm_status }}"
+
+    - name: Write C.2 System Check report
+      ansible.builtin.copy:
+        dest: "{{ gitlab_reports_dir }}/c2_system_check_{{ check_phase }}_{{ ansible_date_time.iso8601_basic_short }}.md"
+        mode: "0644"
+        content: |
+          # C.2 GitLab CE System Check Report ({{ check_phase }})
+
+          - **Timestamp**: {{ ansible_date_time.iso8601 }}
+          - **Version**: `{{ gitlab_version_manifest.stdout | trim }}`
+          - **Container**: `{{ gitlab_container_name }}` (`{{ container_info.status }}` / `{{ container_info.health }}`, image=`{{ container_info.image }}`)
+          - **Omnibus Services**: `{{ gitlab_ctl_status.stdout_lines | length }} running, 0 down`
+          - **DB Migrations (`down`)**: `{{ down_migrations_count }}`
+          - **Batched Background Migrations**: `{{ bgm_status | to_json }}`
+
+          ## C.2.1 `docker ps`
+          ```text
+          {{ docker_ps_out.stdout }}
+          ```
+
+          ## C.2.2 `docker exec gitlab-ce gitlab-ctl status`
+          ```text
+          {{ gitlab_ctl_status.stdout }}
+          ```
+
+    - name: "[C.2] System Check Summary"
+      ansible.builtin.debug:
+        msg:
+          - "=== C.2 System Check PASSED ==="
+          - "Container : {{ container_info.image }} ({{ container_info.status }} / {{ container_info.health }})"
+          - "Version   : {{ gitlab_version_manifest.stdout | trim }}"
+          - "Services  : {{ gitlab_ctl_status.stdout_lines | length }} running, 0 down"
+          - "Migrations: {{ down_migrations_count }} down | BGM={{ bgm_status }}"
